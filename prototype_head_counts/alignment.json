@@ -1,0 +1,49 @@
+{
+  "common_start": "2026-11-15 08:52:49",
+  "filename_clock_correction_seconds": -1.0,
+  "recording_start_by_camera": {
+    "ch9": "2026-11-15 08:52:50",
+    "ch11": "2026-11-15 08:52:50"
+  },
+  "filename_start_offset_seconds": {
+    "ch9": 0.0,
+    "ch11": 0.0
+  },
+  "manual_time_offset_seconds": {
+    "ch9": 0.0,
+    "ch11": 0.0
+  },
+  "detection_unit": "head detections; one visible head is treated as one person",
+  "roi_anchor": "center of detected head box",
+  "clock_check": "The supplied Channel 9 and 11 overlays were visually checked at elapsed 0, 30, 60, 120, 300 and 540 seconds; displayed times agree at those checkpoints.",
+  "video_metadata": {
+    "ch9": {
+      "path": "/content/area_b_videos/\u786c\u76d8\u673a_ch9_20261115085250_20261115090250.mp4",
+      "fps": 25.0,
+      "width": 1920,
+      "height": 1080,
+      "frame_count": 15000,
+      "duration_seconds": 600.0,
+      "start": "2026-11-15 08:52:50"
+    },
+    "ch11": {
+      "path": "/content/area_b_videos/\u786c\u76d8\u673a_ch11_20261115085250_20261115090250.mp4",
+      "fps": 25.0,
+      "width": 1920,
+      "height": 1080,
+      "frame_count": 15000,
+      "duration_seconds": 600.0,
+      "start": "2026-11-15 08:52:50"
+    }
+  },
+  "processing_stats": {
+    "elapsed_wall_seconds": 443.94,
+    "longest_input_seconds": 600.0,
+    "real_time_factor": 1.352,
+    "at_least_realtime": true,
+    "sample_fps": 2.0,
+    "model": "/root/.cache/huggingface/hub/models--wesjos--YOLO26n-Crowdhuman-Head-Detection/snapshots/867852accfdf70bdcb8994718345853a9816b82e/best.pt",
+    "tracker": "bytetrack.yaml",
+    "imgsz": 1280
+  }
+}

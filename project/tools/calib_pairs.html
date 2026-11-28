@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SIGS2 · floor control points (pairing)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; background: #0f1115; color: #e6e6e6; }
+  header { padding: 8px 12px; background: #171a21; border-bottom: 1px solid #2a2f3a; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 14px; margin: 0 8px 0 0; font-weight: 600; }
+  select, button { background: #222834; color: #e6e6e6; border: 1px solid #39404e; border-radius: 6px; padding: 4px 8px; font: inherit; }
+  button:hover { background: #2b3342; }
+  button.primary { background: #2563eb; border-color: #2563eb; }
+  button.danger { background: #7f1d1d; border-color: #991b1b; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; }
+  .pane { position: relative; background: #000; border: 1px solid #2a2f3a; border-radius: 8px; overflow: hidden; }
+  .pane canvas { display: block; width: 100%; cursor: crosshair; }
+  .pane .label { position: absolute; top: 6px; left: 8px; background: #000a; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
+  .hint { padding: 0 12px 6px; color: #9aa4b2; }
+  .status { padding: 6px 12px; background: #171a21; border-top: 1px solid #2a2f3a; color: #9aa4b2; }
+  textarea { width: 100%; height: 110px; margin: 6px 12px; background: #0b0d11; color: #cfe3ff; border: 1px solid #2a2f3a; border-radius: 6px; font: 12px ui-monospace, monospace; }
+  .row { padding: 0 12px 10px; display: flex; gap: 8px; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Floor control points</h1>
+  <label>left <select id="camL"></select></label>
+  <label>right <select id="camR"></select></label>
+  <label>time <select id="t"></select></label>
+  <button id="undo">Undo pair</button>
+  <button id="clear" class="danger">Clear all</button>
+  <button id="preview" class="primary">Preview alignment</button>
+  <span id="count" style="color:#9aa4b2"></span>
+</header>
+<section id="previewBox" style="display:none; padding:8px 12px;">
+  <div style="display:flex; gap:12px; align-items:flex-start;">
+    <canvas id="cvP" style="border:1px solid #2a2f3a; border-radius:8px; max-width:100%;"></canvas>
+    <div style="min-width:180px; color:#9aa4b2;">
+      <div id="rmsBox" style="font:600 15px/1.5 system-ui; color:#e6e6e6;"></div>
+      <div style="margin-top:8px;">Right image warped into the left frame at 50%.
+      The <b>floor lines must sit on top of each other</b>. Ghosting on the floor
+      = a bad point. Ghosting on walls/panels is normal — ignore it.</div>
+      <button id="closePreview" style="margin-top:10px;">Close preview</button>
+    </div>
+  </div>
+</section>
+<p class="hint">
+  Pick the <b>same physical floor feature</b> in both views — barrier-post bases, floor-tile corners,
+  yellow decals, turnstile corners. Click left, then click the matching spot on the right.
+  Right-click a marker to delete that pair. Wheel zooms, Shift+drag pans.
+  Coordinates are 1920×1080 video pixels.
+</p>
+<main>
+  <div class="pane"><div class="label" id="labL">ch9</div><canvas id="cvL"></canvas></div>
+  <div class="pane"><div class="label" id="labR">ch10</div><canvas id="cvR"></canvas></div>
+</main>
+<textarea id="out" readonly placeholder="pairs appear here — use Copy JSON"></textarea>
+<div class="row">
+  <button id="copy" class="primary">Copy JSON</button>
+  <button id="save">Save to file</button>
+  <span id="msg" style="color:#9aa4b2"></span>
+</div>
+<div class="status" id="status">no pairs yet</div>
+
+<script>
+const CAMS = ['ch9', 'ch10', 'ch11', 'ch12'];
+const TIMES = ['0060', '0300', '0590'];
+const st = load() || { camL: 'ch9', camR: 'ch10', t: '0300', pairs: [], pending: null };
+const views = { L: null, R: null };
+const imgs = {};
+
+function load() { try { return JSON.parse(localStorage.getItem('sigs2.calib') || 'null'); } catch { return null; } }
+function save() { localStorage.setItem('sigs2.calib', JSON.stringify(st)); draw(); }
+
+for (const sel of ['camL', 'camR']) {
+  const el = document.getElementById(sel);
+  CAMS.forEach(c => el.add(new Option(c, c)));
+  el.value = st[sel];
+  el.onchange = () => { st[sel] = el.value; rebuild(); };
+}
+const tEl = document.getElementById('t');
+TIMES.forEach(t => tEl.add(new Option(t + 's', t)));
+tEl.value = st.t;
+tEl.onchange = () => { st.t = tEl.value; rebuild(); };
+
+function img(cam) {
+  const k = cam + '_' + st.t;
+  if (!imgs[k]) {
+    const im = new Image();
+    im.src = `../out/frames/${k}.png`;
+    im.onload = () => draw();
+    imgs[k] = im;
+  }
+  return imgs[k];
+}
+
+function mkView(canvasId, camKey) {
+  const cv = document.getElementById(canvasId);
+  const ctx = cv.getContext('2d');
+  const v = { cv, ctx, scale: 0.34, ox: 0, oy: 0, cam: st[camKey] };
+  const fit = () => {
+    const im = img(v.cam);
+    if (!im.naturalWidth) return;
+    const W = cv.clientWidth;
+    v.scale = W / im.naturalWidth;
+    v.ox = 0; v.oy = 0;
+    cv.width = W;
+    cv.height = Math.round(im.naturalHeight * v.scale);
+    draw();
+  };
+  new ResizeObserver(fit).observe(cv);
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = cv.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    const [vx, vy] = toVideo(v, mx, my);
+    const k = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    v.scale = Math.min(4, Math.max(0.1, v.scale * k));
+    v.ox = mx - vx * v.scale;
+    v.oy = my - vy * v.scale;
+    draw();
+  }, { passive: false });
+  let drag = null;
+  cv.addEventListener('mousedown', e => {
+    if (e.shiftKey) { drag = { x: e.clientX, y: e.clientY, ox: v.ox, oy: v.oy }; return; }
+    if (e.button === 2) { removeAt(v, e); return; }
+    const r = cv.getBoundingClientRect();
+    const p = toVideo(v, e.clientX - r.left, e.clientY - r.top);
+    click(v, p);
+  });
+  window.addEventListener('mousemove', e => {
+    if (!drag) return;
+    v.ox = drag.ox + (e.clientX - drag.x);
+    v.oy = drag.oy + (e.clientY - drag.y);
+    draw();
+  });
+  window.addEventListener('mouseup', () => drag = null);
+  cv.addEventListener('contextmenu', e => e.preventDefault());
+  v.fit = fit;
+  return v;
+}
+
+const toVideo = (v, mx, my) => [(mx - v.ox) / v.scale, (my - v.oy) / v.scale];
+const toScreen = (v, p) => [p[0] * v.scale + v.ox, p[1] * v.scale + v.oy];
+
+function click(v, p) {
+  const ok = p[0] >= 0 && p[0] < 1920 && p[1] >= 0 && p[1] < 1080;
+  if (!ok) return;
+  if (v.cam === st.camL) {
+    st.pending = [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10];
+  } else {
+    if (!st.pending) { flash('click the left view first'); return; }
+    st.pairs.push([st.pending, [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10]]);
+    st.pending = null;
+  }
+  save();
+}
+
+function removeAt(v, e) {
+  const r = v.cv.getBoundingClientRect();
+  const p = toVideo(v, e.clientX - r.left, e.clientY - r.top);
+  const isL = v.cam === st.camL;
+  let best = -1, bd = 18 / v.scale;
+  st.pairs.forEach((pr, i) => {
+    const q = isL ? pr[0] : pr[1];
+    const d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (d < bd) { bd = d; best = i; }
+  });
+  if (best >= 0) { st.pairs.splice(best, 1); save(); }
+}
+
+function draw() {
+  for (const k of ['L', 'R']) {
+    const v = views[k];
+    if (!v) continue;
+    const im = img(v.cam);
+    const { ctx, cv } = v;
+    cv.width = cv.clientWidth || 600;
+    cv.height = Math.round((im.naturalHeight || 1080) * v.scale);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    if (im.complete) ctx.drawImage(im, v.ox, v.oy, im.naturalWidth * v.scale, im.naturalHeight * v.scale);
+    st.pairs.forEach((pr, i) => {
+      const q = k === 'L' ? pr[0] : pr[1];
+      if (!q) return;
+      const [x, y] = toScreen(v, q);
+      ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,180,0,.35)'; ctx.fill();
+      ctx.strokeStyle = '#ffb400'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#111'; ctx.font = 'bold 11px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText(String(i + 1), x, y + 4);
+    });
+    if (k === 'L' && st.pending) {
+      const [x, y] = toScreen(v, st.pending);
+      ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#22d3ee'; ctx.fillText('?', x, y + 4);
+    }
+  }
+  document.getElementById('labL').textContent = st.camL;
+  document.getElementById('labR').textContent = st.camR;
+  document.getElementById('count').textContent = `${st.pairs.length} pair(s)`;
+  document.getElementById('status').textContent = st.pairs.length
+    ? (st.pairs.length < 4 ? `${st.pairs.length} pairs — need at least 4` : `${st.pairs.length} pairs — ready`)
+    : 'no pairs yet';
+  const doc = { left: st.camL, right: st.camR, time: st.t, pairs: st.pairs };
+  document.getElementById('out').value = JSON.stringify(doc, null, 1);
+}
+
+function rebuild() {
+  for (const k of ['L', 'R']) { views[k].cam = k === 'L' ? st.camL : st.camR; }
+  document.getElementById('t').value = st.t;
+  document.getElementById('camL').value = st.camL;
+  document.getElementById('camR').value = st.camR;
+  img(st.camL); img(st.camR);
+  views.L.fit(); views.R.fit();
+}
+
+document.getElementById('undo').onclick = () => { st.pairs.pop(); st.pending = null; save(); };
+document.getElementById('clear').onclick = () => { if (confirm('clear all pairs?')) { st.pairs = []; st.pending = null; save(); } };
+document.getElementById('copy').onclick = async () => {
+  const txt = document.getElementById('out').value;
+  try { await navigator.clipboard.writeText(txt); flash('copied'); }
+  catch { document.getElementById('out').select(); document.execCommand('copy'); flash('copied'); }
+};
+document.getElementById('save').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([document.getElementById('out').value], { type: 'application/json' }));
+  a.download = `calib_pairs_${st.camL}_${st.camR}.json`;
+  a.click();
+};
+function flash(m) { document.getElementById('msg').textContent = m; setTimeout(() => document.getElementById('msg').textContent = '', 2000); }
+
+views.L = mkView('cvL', 'camL');
+views.R = mkView('cvR', 'camR');
+rebuild();
+window.getPairs = () => ({ left: st.camL, right: st.camR, time: st.t, pairs: st.pairs });
+window.setPairs = (d) => { Object.assign(st, d); save(); rebuild(); };
+
+// ---------- live alignment preview ----------
+function solve(M, B) {
+  const n = B.length;
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[p][i])) p = r;
+    [M[i], M[p]] = [M[p], M[i]]; [B[i], B[p]] = [B[p], B[i]];
+    const d = M[i][i] || 1e-12;
+    for (let c = i; c < n; c++) M[i][c] /= d;
+    B[i] /= d;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = M[r][i];
+      if (!f) continue;
+      for (let c = i; c < n; c++) M[r][c] -= f * M[i][c];
+      B[r] -= f * B[i];
+    }
+  }
+  return B;
+}
+
+function fitH(pairs) {
+  const rows = [], rhs = [];
+  for (const [[x, y], [u, v]] of pairs) {
+    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v]); rhs.push(x);
+    rows.push([0, 0, 0, u, v, 1, -y * u, -y * v]); rhs.push(y);
+  }
+  if (rows.length < 8) return null;
+  const n = 8, M = Array.from({ length: n }, () => Array(n).fill(0)), B = Array(n).fill(0);
+  for (let r = 0; r < rows.length; r++) {
+    for (let i = 0; i < n; i++) {
+      B[i] += rows[r][i] * rhs[r];
+      for (let j = 0; j < n; j++) M[i][j] += rows[r][i] * rows[r][j];
+    }
+  }
+  let h;
+  try { h = solve(M, B); } catch { return null; }
+  if (!h || h.some(v => !isFinite(v))) return null;
+  return [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], 1]];
+}
+
+const applyH = (H, p) => {
+  const [x, y] = p;
+  const w = H[2][0] * x + H[2][1] * y + 1;
+  return [(H[0][0] * x + H[0][1] * y + H[0][2]) / w, (H[1][0] * x + H[1][1] * y + H[1][2]) / w];
+};
+
+function tri(ctx, img, s0, s1, s2, d0, d1, d2) {
+  ctx.save();
+  ctx.beginPath(); ctx.moveTo(d0[0], d0[1]); ctx.lineTo(d1[0], d1[1]); ctx.lineTo(d2[0], d2[1]);
+  ctx.closePath(); ctx.clip();
+  const [x0, y0] = s0, [x1, y1] = s1, [x2, y2] = s2;
+  const [X0, Y0] = d0, [X1, Y1] = d1, [X2, Y2] = d2;
+  const den = x0 * (y1 - y2) + x1 * (y2 - y0) + x2 * (y0 - y1) || 1e-9;
+  const a = (X0 * (y1 - y2) + X1 * (y2 - y0) + X2 * (y0 - y1)) / den;
+  const c = (X0 * (x2 - x1) + X1 * (x0 - x2) + X2 * (x1 - x0)) / den;
+  const b = (Y0 * (y1 - y2) + Y1 * (y2 - y0) + Y2 * (y0 - y1)) / den;
+  const d = (Y0 * (x2 - x1) + Y1 * (x0 - x2) + Y2 * (x1 - x0)) / den;
+  ctx.setTransform(a, b, c, d, X0 - (a * x0 + c * y0), Y0 - (b * x0 + d * y0));
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+}
+
+document.getElementById('preview').onclick = () => {
+  if (st.pairs.length < 4) { flash('need at least 4 pairs'); return; }
+  const H = fitH(st.pairs);
+  if (!H) { flash('could not fit — check the points'); return; }
+  const box = document.getElementById('previewBox');
+  box.style.display = 'block';
+  const cv = document.getElementById('cvP');
+  const W = Math.min(1100, window.innerWidth - 260);
+  const s = W / 1920;
+  cv.width = Math.round(1920 * s); cv.height = Math.round(1080 * s);
+  const ctx = cv.getContext('2d');
+  // left image
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(img(st.camL), 0, 0, 1920 * s, 1080 * s);
+  // right image warped into left frame (piecewise affine)
+  const src = img(st.camR);
+  const NX = 24, NY = 14;
+  const toC = p => [p[0] * s, p[1] * s];
+  for (let i = 0; i < NX; i++) {
+    for (let j = 0; j < NY; j++) {
+      const u0 = i * 1920 / NX, u1 = (i + 1) * 1920 / NX;
+      const v0 = j * 1080 / NY, v1 = (j + 1) * 1080 / NY;
+      const S00 = [u0, v0], S10 = [u1, v0], S11 = [u1, v1], S01 = [u0, v1];
+      const D00 = toC(applyH(H, S00)), D10 = toC(applyH(H, S10));
+      const D11 = toC(applyH(H, S11)), D01 = toC(applyH(H, S01));
+      ctx.save(); ctx.globalAlpha = 0.5;
+      tri(ctx, src, S00, S10, S11, D00, D10, D11);
+      tri(ctx, src, S00, S11, S01, D00, D11, D01);
+      ctx.restore();
+    }
+  }
+  // rms
+  let sum = 0;
+  for (const [[x, y], [u, v]] of st.pairs) {
+    const q = applyH(H, [u, v]);
+    sum += (q[0] - x) ** 2 + (q[1] - y) ** 2;
+  }
+  const rms = Math.sqrt(sum / st.pairs.length);
+  const el = document.getElementById('rmsBox');
+  el.textContent = `RMS ${rms.toFixed(1)} px — ${rms < 8 ? 'PASS' : 'FAIL (need < 8)'}`;
+  el.style.color = rms < 8 ? '#22c55e' : '#ef4444';
+};
+document.getElementById('closePreview').onclick = () => {
+  document.getElementById('previewBox').style.display = 'none';
+};
+</script>
+</body>
+</html>

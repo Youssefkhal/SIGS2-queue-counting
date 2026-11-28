@@ -1,0 +1,185 @@
+{
+  "frame": "1920x1080 video frame — NOT the 1329x683 screenshot frame",
+  "version": "draft-3 (client redraw, 4 cameras)",
+  "status": "DRAFT — polygons redrawn by the client in tools/polygon_editor.html; Q1 sign-off still open",
+  "provenance": "Corners clicked on 1920x1080 frames for ch9/ch10/ch11/ch12 and checked at +60/+300/+590 s. The blue line exists only in Camera_Assistance.docx (ch9, ch10, ch11); ch12 has no loop there. Corners outside the frame were clamped to 1919/1079.",
+  "units": "px",
+  "rois": {
+    "ch9": {
+      "name": "queue_lane",
+      "units": "px",
+      "band": 45,
+      "dwell_s": 0.5,
+      "row_axis": [
+        -0.6955,
+        0.7185
+      ],
+      "polygon": [
+        [
+          589,
+          62
+        ],
+        [
+          751,
+          61
+        ],
+        [
+          890,
+          90
+        ],
+        [
+          633,
+          542
+        ],
+        [
+          312,
+          519
+        ],
+        [
+          359,
+          329
+        ]
+      ],
+      "notes": "Client redraw: lane between the belts, back edge behind the queue."
+    },
+    "ch10": {
+      "name": "queue_lane",
+      "units": "px",
+      "band": 45,
+      "dwell_s": 0.5,
+      "row_axis": [
+        -0.7842,
+        -0.6205
+      ],
+      "polygon": [
+        [
+          1069,
+          72
+        ],
+        [
+          1189,
+          154
+        ],
+        [
+          1501,
+          517
+        ],
+        [
+          1049,
+          535
+        ],
+        [
+          888,
+          303
+        ],
+        [
+          820,
+          102
+        ],
+        [
+          913,
+          77
+        ]
+      ],
+      "notes": "Client redraw: centre-right lane by the blue bins (matches the document's ch10 loop)."
+    },
+    "ch11": {
+      "name": "queue_lane",
+      "units": "px",
+      "band": 45,
+      "dwell_s": 0.5,
+      "row_axis": [
+        -0.889,
+        -0.458
+      ],
+      "polygon": [
+        [
+          1159,
+          90
+        ],
+        [
+          1394,
+          96
+        ],
+        [
+          1597,
+          197
+        ],
+        [
+          1875,
+          355
+        ],
+        [
+          1919,
+          440
+        ],
+        [
+          1919,
+          522
+        ],
+        [
+          1660,
+          562
+        ],
+        [
+          1558,
+          483
+        ],
+        [
+          1389,
+          334
+        ],
+        [
+          1243,
+          212
+        ],
+        [
+          1148,
+          135
+        ]
+      ],
+      "notes": "Client redraw: long oblique lane; right edge reaches the frame boundary."
+    },
+    "ch12": {
+      "name": "queue_lane",
+      "units": "px",
+      "band": 45,
+      "dwell_s": 0.5,
+      "row_axis": [
+        -0.7747,
+        -0.6323
+      ],
+      "polygon": [
+        [
+          1416,
+          80
+        ],
+        [
+          1536,
+          97
+        ],
+        [
+          1904,
+          286
+        ],
+        [
+          1919,
+          427
+        ],
+        [
+          1903,
+          561
+        ],
+        [
+          1777,
+          541
+        ],
+        [
+          1354,
+          132
+        ]
+      ],
+      "notes": "No loop in Camera_Assistance.docx; drawn from scratch on the wide view."
+    }
+  }
+}

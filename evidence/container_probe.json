@@ -1,0 +1,63 @@
+[
+  {
+    "file": "\u786c\u76d8\u673a_ch10_20261115085250_20261115090250.mp4",
+    "codec": "hvc1",
+    "size": "1920x1080",
+    "timescale": 1000,
+    "samples": 14960,
+    "duration_s": 598.64,
+    "fps": 25.0,
+    "stts_entries": 14960,
+    "irregular_deltas": 2,
+    "gaps": [
+      {
+        "after_sample": 14885,
+        "at_s": 595.4,
+        "delta_ms": 160.0,
+        "extra_ms": 120.0
+      },
+      {
+        "after_sample": 14909,
+        "at_s": 596.48,
+        "delta_ms": 160.0,
+        "extra_ms": 120.0
+      }
+    ]
+  },
+  {
+    "file": "\u786c\u76d8\u673a_ch9_20261115085250_20261115090250.mp4",
+    "codec": "hvc1",
+    "size": "1920x1080",
+    "timescale": 1000,
+    "samples": 15000,
+    "duration_s": 600.0,
+    "fps": 25.0,
+    "stts_entries": 15000,
+    "irregular_deltas": 0,
+    "gaps": []
+  },
+  {
+    "file": "\u786c\u76d8\u673a_ch11_20261115085250_20261115090250.mp4",
+    "codec": "hvc1",
+    "size": "1920x1080",
+    "timescale": 1000,
+    "samples": 15000,
+    "duration_s": 600.0,
+    "fps": 25.0,
+    "stts_entries": 15000,
+    "irregular_deltas": 0,
+    "gaps": []
+  },
+  {
+    "file": "\u786c\u76d8\u673a_ch12_20261115085250_20261115090250.mp4",
+    "codec": "hvc1",
+    "size": "1920x1080",
+    "timescale": 1000,
+    "samples": 15000,
+    "duration_s": 600.0,
+    "fps": 25.0,
+    "stts_entries": 15000,
+    "irregular_deltas": 0,
+    "gaps": []
+  }
+]

@@ -1,0 +1,243 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SIGS2 Â· redraw the blue-line polygons</title>
+<style>
+  :root { --bg:#12141a; --panel:#1b1e27; --line:#2c3140; --text:#e8eaf0; --dim:#9aa3b5; --accent:#39d98a; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.4 ui-sans-serif,system-ui,Segoe UI,Arial; display:flex; height:100vh; }
+  #side { width:300px; flex:0 0 300px; background:var(--panel); border-right:1px solid var(--line); padding:14px; overflow:auto; }
+  #stage { flex:1; position:relative; overflow:hidden; }
+  canvas { display:block; width:100%; height:100%; cursor:crosshair; }
+  h1 { font-size:14px; margin:0 0 4px; }
+  p.hint { color:var(--dim); margin:0 0 12px; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; }
+  .tabs button { flex:1; }
+  button { background:#2a3040; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 9px; cursor:pointer; font:inherit; }
+  button:hover { background:#343b4f; }
+  button.on { background:#1f5c3f; border-color:var(--accent); }
+  button.warn { background:#4a2430; }
+  label { display:block; color:var(--dim); margin:10px 0 4px; }
+  select { width:100%; background:#2a3040; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px; }
+  #pts { font:12px ui-monospace,Consolas,monospace; color:var(--text); background:#12151c; border:1px solid var(--line); border-radius:6px; padding:8px; min-height:120px; max-height:230px; overflow:auto; white-space:pre; }
+  #readout { position:absolute; left:12px; bottom:12px; background:rgba(0,0,0,.65); padding:5px 9px; border-radius:6px; font:12px ui-monospace,Consolas,monospace; color:#c8ffdd; }
+  #tip { position:absolute; right:12px; top:12px; background:rgba(0,0,0,.65); padding:6px 10px; border-radius:6px; color:var(--dim); font-size:12px; }
+  .row { display:flex; gap:6px; margin-top:8px; }
+  .row > * { flex:1; }
+  #status { color:var(--accent); margin-top:8px; min-height:18px; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>Redraw the blue-line polygons</h1>
+  <p class="hint">Click to add a corner, drag a corner to move it, right-click to delete. Wheel zooms, Shift+drag pans. Arrow keys nudge the selected corner (Shift = 10 px). Coordinates are <b>1920Ã—1080 video pixels</b>.</p>
+  <div class="tabs">
+    <button id="tab-ch9" class="on" data-cam="ch9">ch9</button>
+    <button id="tab-ch10" data-cam="ch10">ch10</button>
+    <button id="tab-ch11" data-cam="ch11">ch11</button>
+    <button id="tab-ch12" data-cam="ch12">ch12</button>
+  </div>
+  <label for="time">frame</label>
+  <select id="time">
+    <option value="0060">+60 s</option>
+    <option value="0300" selected>+300 s</option>
+    <option value="0590">+590 s</option>
+  </select>
+  <label>corners (x, y)</label>
+  <div id="pts"></div>
+  <div class="row">
+    <button id="undo">Undo</button>
+    <button id="clear" class="warn">Clear</button>
+  </div>
+  <div class="row">
+    <button id="reset">Reset to draft</button>
+  </div>
+  <div class="row">
+    <button id="copy">Copy JSON</button>
+  </div>
+  <div id="status"></div>
+</div>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="readout">x=â€” y=â€”</div>
+  <div id="tip">zoom 100%</div>
+</div>
+<script>
+const W = 1920, H = 1080;
+const FRAMES = ['0060', '0300', '0590'];
+const DRAFT = {
+  ch9:  [[589,62],[751,61],[890,90],[633,542],[312,519],[359,329]],
+  ch10: [[634,72],[736,110],[568,533],[242,514],[279,358],[516,86]],
+  ch11: [[875,69],[1067,84],[1129,159],[1241,286],[1307,425],[1358,546],[1026,547],[958,406],[903,294],[837,131]],
+  // ch12 has no loop in Camera_Assistance.docx; draw it from scratch.
+  ch12: []
+};
+const polys = {};
+for (const c of Object.keys(DRAFT)) polys[c] = DRAFT[c].map(p => p.slice());
+let cam = 'ch9', tsel = '0300';
+let scale = 0.4, ox = 0, oy = 0;
+let sel = -1, drag = -1, panning = false, panStart = null;
+const imgs = {}, cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+function loadFrames() {
+  let left = FRAMES.length * 2;
+  for (const c of ['ch9', 'ch10', 'ch11', 'ch12']) for (const t of FRAMES) {
+    const im = new Image();
+    im.onload = () => { if (--left === 0) fit(); };
+    im.src = `../out/frames/${c}_${t}.png`;
+    imgs[c + '_' + t] = im;
+  }
+}
+
+function size() {
+  const r = cv.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr);
+  cv.height = Math.round(r.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function fit() {
+  const r = cv.parentElement.getBoundingClientRect();
+  scale = Math.min(r.width / W, r.height / H) * 0.98;
+  ox = (r.width - W * scale) / 2;
+  oy = (r.height - H * scale) / 2;
+  draw();
+}
+const toVideo = (mx, my) => [(mx - ox) / scale, (my - oy) / scale];
+const toScreen = (x, y) => [x * scale + ox, y * scale + oy];
+
+function draw() {
+  const r = cv.parentElement.getBoundingClientRect();
+  ctx.clearRect(0, 0, r.width, r.height);
+  const im = imgs[cam + '_' + tsel];
+  if (im && im.complete) {
+    ctx.imageSmoothingEnabled = scale < 2;
+    ctx.drawImage(im, ox, oy, W * scale, H * scale);
+  }
+  const pts = polys[cam];
+  if (pts.length) {
+    ctx.beginPath();
+    pts.forEach((p, i) => { const [x, y] = toScreen(p[0], p[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(0,220,140,0.16)';
+    ctx.fill();
+    ctx.strokeStyle = '#39d98a'; ctx.lineWidth = 3; ctx.stroke();
+    pts.forEach((p, i) => {
+      const [x, y] = toScreen(p[0], p[1]);
+      ctx.beginPath(); ctx.arc(x, y, i === sel ? 9 : 7, 0, Math.PI * 2);
+      ctx.fillStyle = i === sel ? '#ffd23f' : '#ff4040'; ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '12px Consolas,monospace';
+      ctx.fillText(`${i}`, x + 10, y - 8);
+    });
+  }
+  $('tip').textContent = `zoom ${Math.round(scale * 100)}%`;
+  $('pts').textContent = pts.map((p, i) => `${i}: ${Math.round(p[0])}, ${Math.round(p[1])}`).join('\n') || '(no corners yet)';
+}
+
+function hit(mx, my) {
+  let best = -1, bd = 14;
+  polys[cam].forEach((p, i) => {
+    const [x, y] = toScreen(p[0], p[1]);
+    const d = Math.hypot(x - mx, y - my);
+    if (d < bd) { bd = d; best = i; }
+  });
+  return best;
+}
+
+cv.addEventListener('mousedown', e => {
+  const r = cv.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (e.shiftKey || e.button === 1) { panning = true; panStart = [mx, my, ox, oy]; return; }
+  if (e.button === 2) {
+    const i = hit(mx, my);
+    if (i >= 0) { polys[cam].splice(i, 1); sel = -1; draw(); }
+    return;
+  }
+  const i = hit(mx, my);
+  if (i >= 0) { drag = i; sel = i; draw(); return; }
+  const [vx, vy] = toVideo(mx, my);
+  polys[cam].push([Math.round(vx), Math.round(vy)]);
+  sel = polys[cam].length - 1;
+  draw();
+});
+
+window.addEventListener('mousemove', e => {
+  const r = cv.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  if (panning) { ox = panStart[2] + (mx - panStart[0]); oy = panStart[3] + (my - panStart[1]); draw(); return; }
+  if (drag >= 0) {
+    const [vx, vy] = toVideo(mx, my);
+    polys[cam][drag] = [Math.round(vx), Math.round(vy)];
+    draw(); return;
+  }
+  const [vx, vy] = toVideo(mx, my);
+  $('readout').textContent = `x=${Math.round(vx)}  y=${Math.round(vy)}`;
+});
+
+window.addEventListener('mouseup', () => { drag = -1; panning = false; });
+
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  const k = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  const ns = Math.max(0.1, Math.min(12, scale * k));
+  ox = mx - (mx - ox) * (ns / scale);
+  oy = my - (my - oy) * (ns / scale);
+  scale = ns;
+  draw();
+}, { passive: false });
+
+cv.addEventListener('contextmenu', e => e.preventDefault());
+
+window.addEventListener('keydown', e => {
+  if (sel < 0) return;
+  const step = e.shiftKey ? 10 : 1;
+  const p = polys[cam][sel];
+  if (e.key === 'ArrowLeft') { p[0] -= step; e.preventDefault(); }
+  else if (e.key === 'ArrowRight') { p[0] += step; e.preventDefault(); }
+  else if (e.key === 'ArrowUp') { p[1] -= step; e.preventDefault(); }
+  else if (e.key === 'ArrowDown') { p[1] += step; e.preventDefault(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { polys[cam].splice(sel, 1); sel = -1; e.preventDefault(); }
+  else return;
+  draw();
+});
+
+function setCam(c) {
+  cam = c; sel = -1;
+  for (const x of ['ch9', 'ch10', 'ch11', 'ch12']) {
+    const b = $('tab-' + x);
+    if (b) b.classList.toggle('on', c === x);
+  }
+  draw();
+}
+
+for (const x of ['ch9', 'ch10', 'ch11', 'ch12']) {
+  const b = $('tab-' + x);
+  if (b) b.onclick = () => setCam(x);
+}
+$('time').onchange = e => { tsel = e.target.value; draw(); };
+$('undo').onclick = () => { if (polys[cam].length) { polys[cam].pop(); sel = -1; draw(); } };
+$('clear').onclick = () => { if (confirm('Delete all corners for ' + cam + '?')) { polys[cam] = []; sel = -1; draw(); } };
+$('reset').onclick = () => { polys[cam] = DRAFT[cam].map(p => p.slice()); sel = -1; draw(); };
+$('copy').onclick = async () => {
+  const json = JSON.stringify(polys, null, 2);
+  try { await navigator.clipboard.writeText(json); }
+  catch (err) { const ta = document.createElement('textarea'); ta.value = json; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); }
+  $('status').textContent = 'JSON copied (' + Object.keys(polys).map(k => k + ':' + polys[k].length).join(' ') + ' corners)';
+};
+
+// What the agent reads:
+window.getPolys = () => JSON.stringify(polys);
+window.getState = () => JSON.stringify({ cam, tsel, polys });
+
+window.addEventListener('resize', () => { size(); fit(); });
+size();
+loadFrames();
+</script>
+</body>
+</html>
+

@@ -1,0 +1,284 @@
+[Normal] Multi-Camera Queue Counting
+[Normal] Requirements analysis and delivery plan
+[Normal] Terminal 2B security queue  ·  cameras ch9–ch12 (T2B-05 … T2B-08)  ·  four fixed 1080p views
+[Normal] Version 1.1  ·  27 November 2026  ·  prepared from the brief (Camera_Assistance.docx) and the four supplied clips
+[Normal] Revision 1.1 — the nominated compute environment is now a Google Colab GPU runtime instead of a local workstation (§3.5, §8); the H.264 working copies of the footage are documented alongside it.
+[Heading 1] 1. Executive summary
+[Normal] The brief asks for one number — how many people are waiting in one specific queue right now — produced continuously from several overlapping camera views, corrected for the fact that the same person appears in more than one view, and delivered fast enough to be called real time. Everything below is organised around that single sentence.
+[List Bullet] The data supports the approach. Four 10-minute clips, all 1920×1080 at 25 fps, H.265, from four adjacent fixed cameras looking at the same hall. Each frame carries a burned-in OSD clock, which gives us a shared time base for free. Measured: ch10 runs exactly +1.00 s against the other three and does not drift over the ten minutes; it also carries 40 missing frames, so alignment must be PTS-based, never frame-index-based.
+[List Bullet] Counting per camera and averaging is not a solution. Cross-camera duplication is systematic, not random, so averaging two biased counts leaves a biased count. The design counts persons, not detections: each person is detected, tracked, and projected onto a common floor plan; the count is the number of unique persons whose floor position lies inside one queue polygon. De-duplication then falls out of the architecture instead of being patched afterwards.
+[List Bullet] Two cameras are enough for the demonstration, four give redundancy. The brief suggests ch9 and ch11; we will verify that rather than assume it, with a measured comparison of five camera subsets (§6). Where one view loses the far end of the line to occlusion, a second view recovers it.
+[List Bullet] Real time means an online pipeline, not a faster batch job. Frame sources are read on a shared clock, inference runs on a decimated 5 fps grid (a queue does not change meaningfully between 40 ms frames), and one corrected count per second is published with a total latency well under one second. The same code replays the supplied files "as live" for the demo and switches to RTSP by changing one line of configuration.
+[List Bullet] Everything runs on a Google Colab GPU runtime. A free Colab session provides a T4, hardware HEVC decode and enough throughput for four cameras at 5 fps — and it means the reviewer, the developer and the demo run the identical environment instead of three different laptops (§3.5, §8).
+[List Bullet] Effort: 18 working days across seven milestones, with a pilot review at the end of day 8 so that the client can correct the definition of the queue before the expensive tuning starts. Two definitions must be frozen at that review: the exact extent of the blue line, and the counting rules for staff, children and groups (§11).
+[Heading 2] Document map
+[Normal] 1 Executive summary   ·   2 Requirements   ·   3 Data audit   ·   4 The queue   ·   5 Approach   ·   6 Camera selection   ·   7 Evaluation   ·   8 Performance on Colab   ·   9 Delivery plan   ·   10 Deliverables   ·   11 Open questions   ·   12 Risks   ·   A–C Appendices
+[Heading 1] 2. The requirement, restated as a specification
+[Normal] The brief is four paragraphs long, so the first engineering task is to turn it into statements that can be tested. The table below is our reading of the brief; each row becomes an acceptance item in §9 and an evidence line in the final report.
+[Normal] Table 1 — The brief converted into ten testable requirements. R9 and R10 are not written in the brief but follow from the context; if they are out of scope, say so and we will drop them.
+[Normal] Two points are worth flagging early, because they change what "accurate" means. First, the brief says count the people in the queue, not count the people who pass through it: the output is an instantaneous occupancy N(t), and a person who joins the line and leaves again without being served must not be counted twice. Second, a queue is a physical object with a head and a tail; counting it from four cameras is only well posed if the geometric extent of the object is agreed. That is question Q1 in §11 and the gate for milestone M3.
+[Heading 1] 3. What is actually in the folder
+[Normal] We probed all four clips at container and stream level, decoded sample frames, and read the burned-in OSD clocks. The findings below are measurements, not assumptions, and they set several design constraints.
+[Heading 2] 3.1 Files and camera identity
+[Normal] Table 2 — All four clips cover the same ten minutes (08:52:49 – 09:02:49 on 15 Nov 2026). The camera IDs are burned into the bottom-left corner of every frame.
+[Heading 2] 3.2 Stream properties
+[Normal] Table 3 — Stream properties (ffprobe-equivalent inspection of the container boxes plus a decode test).
+[Heading 2] 3.3 Time base: what we measured, and why it matters
+[Normal] The brief explicitly requires the timestamps to be aligned, so we measured them rather than trusting the file names. Every frame carries an OSD clock; extracting frames at t = 10 s, 300 s and 595 s from each clip gives:
+[Normal] Table 4 — OSD clock comparison. ch10 has a constant one-second offset at the beginning, the middle and the end of the clip: constant, not drifting. A constant offset is trivially corrected; a drifting one would have required clock recovery.
+[Normal] Three further facts fall out of the container analysis and shape the implementation:
+[List Bullet] ch10 is missing 40 frames, and two of the gaps are visible in the PTS sequence (120 ms each, near 595.4 s and 596.5 s). Any pipeline that aligns by frame index would silently drift by up to 1.6 s on that camera. We align by PTS and by wall clock, never by frame count.
+[List Bullet] All four clips end within half a second of each other (09:02:49), so the four streams can be joined into one 600-second master timeline without re-synchronisation.
+[List Bullet] The OSD is inside the image, so it can be read by a simple digit-template OCR in a fixed ROI. That gives an independent, per-second check on the offset — which is exactly the evidence R7 asks for.
+[Heading 2] 3.4 The scene, and where the counting difficulty actually lives
+[Normal] One large landside hall, a serpentine barrier field, and several parallel lines feeding the security checkpoint. Three things in the imagery drive the error budget:
+[List Bullet] Density and occlusion. The target line is dense and self-occluding: at the far end of ch12 a queuing passenger is only about 40 px tall, against 120–150 px in the near field. That 3–4× scale spread is the single biggest source of missed detections, and the reason for cropping, upscaling and tiling rather than feeding whole frames to a detector.
+[List Bullet] Bystanders. Every camera sees people walking past, staff standing at the turnstiles, and two or three adjacent lines. A count taken over the whole frame would be 3–5× too high; the polygon is not a refinement, it is the task.
+[List Bullet] The object changes shape. The line fills up and drains within the ten minutes (Figure 2): dense at the start, nearly empty around 08:57, dense again at the end. A counter that is tuned on a crowded frame and tested on an empty one will look better or worse than it is depending on the minute — which is why the evaluation stratifies by queue length.
+[Normal] Figure 2 — ch12 over the ten minutes. The line empties and refills; queue length ranges from roughly a handful to several dozen people. Any accuracy claim has to hold across that range, not at a single convenient instant.
+[Heading 2] 3.5 Compute environment: a Google Colab runtime
+[Normal] The work runs on a Google Colab GPU runtime rather than on a workstation. That is a deliberate engineering choice, not a convenience: the problem is GPU-shaped (four video streams decoded while a detector runs twenty-plus times a second), a free Colab session already provides a T4, and putting the environment in a notebook means the reviewer, the developer and the demo all run the identical toolchain instead of arguing about whose laptop it worked on.
+[Normal] Table 5 — The nominated runtime. §8 turns these figures into a performance budget.
+[Normal] Two consequences are designed for rather than discovered later. State lives outside the session: extracted frames, calibration files, weights and per-run outputs are written to the mounted Drive folder, and every stage is resumable, so a dropped session costs minutes rather than a day. The deliverable is not Colab-shaped: the counting service is packaged as an ordinary container so that it runs unchanged on an on-premise GPU box or a cloud VM if the counter is later operated continuously in the terminal; Colab is where we develop, measure and demonstrate.
+[Heading 1] 4. What "the queue" is
+[Normal] The brief defines the target by pointing at a blue outline in three screenshots. Read together, they describe one physical line — the queue that feeds the B checkpoint — seen from three adjacent cameras, not three different queues. The same passengers are recognisable in (a) and (b); (c) shows a longer stretch of the same line from the other side.
+[Normal] Figure 1 — The client's own definition of the target, cropped to the outlined regions of the brief. (a) ch9 / T2B-05, (b) ch10 / T2B-06, (c) ch11 / T2B-07. The outlines are hand-drawn and not pixel-identical; our first deliverable is a clean polygon per camera that the client signs off (question Q1).
+[List Bullet] ch9 (a) outlines the segment of the line that approaches the turnstile bank from the left, as the passengers walk toward the camera.
+[List Bullet] ch10 (b) outlines the same segment from the neighbouring camera, where it appears as a near-vertical column of people.
+[List Bullet] ch11 (c) outlines the long stretch of the same line running away into the hall, plus the people walking along it toward the checkpoint.
+[Normal] That reading has a direct consequence for the design. Each camera sees only part of the line, and the parts overlap. So the queue is modelled once, as a geometry on the floor plan, split into zones (head, body, tail). Each camera is registered to that floor plan, sees some zones well and others badly, and the fused count is the number of unique people in the union of the zones the deployed cameras can see. Reconciliation then has a precise meaning: the same zone seen by two cameras must not be counted twice, and a zone seen by only one camera must be counted by that camera only.
+[Heading 1] 5. Technical approach
+[Heading 2] 5.1 Overview
+[Normal] The design is a two-stage pipeline. Stage 1 turns each video into a stream of tracklets in floor coordinates; stage 2 fuses tracklets across cameras and publishes one count. Splitting the stages this way means a camera can be added, dropped or re-calibrated without touching the counting logic, and that the fusion stage can be unit-tested offline on recorded tracklets.
+[Normal] Figure 3 — Pipeline. Everything up to "Geometry + ROI" runs once per camera and is embarrassingly parallel; everything after it runs once on the fused stream.
+[Heading 2] 5.2 The time base
+[Normal] Alignment is done once, offline, and stored as a per-camera offset in calib/timebase.yaml; the runtime then simply adds it.
+[List Bullet] Decode by PTS, not by frame index. The decoder is asked for frames with their presentation timestamps and the pipeline resamples onto a uniform 5 fps grid (every fifth frame at 25 fps), dropping or repeating when a camera has a hole — as ch10 does.
+[List Bullet] Offline offset estimation: read the OSD clock by template-matching a fixed digit font in a fixed ROI, once every 5 s, fit wall_clock = a·t_pts + b per camera with RANSAC, and keep b. On these clips that yields b = 0 for ch9/ch11/ch12 and b = +1.0 s for ch10, with a slope of exactly 1.0 — no drift.
+[List Bullet] Independent verification: take a person who appears in the overlap of two views, compute the moment their foot point crosses a chosen floor line in each camera, and check that the two crossing times differ by the predicted offset. On a queue this is easy to instrument because people cross the same floor markings repeatedly. Target residual: below one frame (40 ms); anything larger means a calibration sign error, and the pipeline refuses to start.
+[List Bullet] Explicit gaps: a per-camera mask of missing intervals (from the PTS sequence) is carried into fusion so that a gap is never mistaken for an empty queue.
+[Heading 2] 5.3 Detection
+[Normal] Person detection only — no pose, no faces. The detector runs on an upscaled ROI crop rather than the full frame, because the binding constraint is the apparent height of a person at the far end of the line, not the frame size.
+[List Bullet] Shortlist to benchmark: Ultralytics YOLOv8/YOLO11 (n/s), RT-DETR-L, RTMDet-M, and YOLOX-M. The first is the strongest baseline and has the best tooling, but is AGPL-3.0 — a licensing decision for the client, not a technical one. RT-DETR and RTMDet are Apache-2.0 and are the fallback if AGPL is unacceptable (Appendix B).
+[List Bullet] Input strategy: crop the union of the queue zones plus a margin, resize to 960–1280 px wide so the smallest person is at least 30–40 px tall, and run at 5 fps per camera. For the widest view (ch12) the far field is additionally tiled.
+[List Bullet] Recall over precision. A missed person is an error of one; a false positive that persists is usually a piece of luggage or a barrier post mistaken for a person, and the tracker suppresses it within a second. So the confidence threshold is set low (≈0.25) and the tracker does the filtering. This is measured as an ablation, not assumed.
+[List Bullet] Crowd-counting regressors (CSRNet and similar) are explicitly not used. They estimate density, not identities, so they cannot de-duplicate across cameras — which is the core requirement here. They are listed in Appendix B only so the choice is documented.
+[Heading 2] 5.4 Tracking
+[Normal] A queue is an ideal tracking problem: people move slowly, in a constrained corridor, and mostly without occluding each other for long. Tracking turns per-frame detections into identities, which is what makes de-duplication possible.
+[List Bullet] Tracker: BoT-SORT or ByteTrack (both Apache/MIT wrappers available in boxmot and ultralytics), tuned for low-motion scenes: generous track_buffer (2–3 s) to survive walking behind a barrier post, and a Kalman model tuned to walking speeds.
+[List Bullet] Foot point = bottom-centre of the box, refined by intersecting the box with the local floor plane. This point, not the box centre, is what the ROI test and the cross-camera association use — two cameras see the same person's feet at the same place, but their box centres differ because the boxes are clipped differently.
+[List Bullet] Track lifecycle: a track is confirmed after 3 detections, counted only after 0.5 s inside a queue zone, and retired after 2 s without a detection. The 0.5 s dwell rule removes people who merely pass close to the line.
+[List Bullet] Failure mode to watch: two people walking side by side merge into one detection at distance. The mitigation is resolution in the crop (5.3) plus a per-camera correction factor calibrated against hand counts (§5.8).
+[Heading 2] 5.5 Geometry: from pixels to metres
+[Normal] Each camera gets a homography H_c mapping image coordinates to a common floor plan. This is the piece that makes cross-camera reconciliation honest, and it is a one-off calibration per camera.
+[List Bullet] Control points: barrier post bases, floor tile corners, the yellow floor decals, turnstile corners — all visible in at least two cameras so that the floor plans can be tied together. Seven to ten points per camera, RANSAC-fitted.
+[List Bullet] Acceptance: reprojection error below 8 px over the control set, checked by walking a known pedestrian path and verifying that the projected trajectory is smooth and inside the barriers.
+[List Bullet] What it buys: the queue polygon is defined once in metres on the floor plan and projected into each camera, so it means the same physical thing in all views; duplicate detection becomes a metric distance threshold; and the count can be reported together with the length of the line in metres, which is what a queue manager actually wants.
+[List Bullet] Fallback: if calibration proves inaccurate at the far end (likely on the widest view), that camera is fused at count level only (Level 1 below) and excluded from identity fusion.
+[Heading 2] 5.6 Queue membership
+[Normal] A person is in the queue if their foot point is inside the queue polygon and has stayed inside for 0.5 s. Three details make this stable in practice: a hysteresis band of about half a metre at the polygon edge (enter at r, leave at r + 0.5 m) so someone standing on the line does not flicker; a dwell rule so passers-by are not counted; and a zone label so that a person walking from the tail to the head is still one person, not two.
+[Heading 2] 5.7 Cross-camera reconciliation — the core of the answer
+[Normal] This is the requirement's stated main challenge, so it gets three levels of increasing sophistication. We implement Level 2 and keep Level 1 as a diagnostic and a fallback.
+[Normal] Table 6 — Three ways to reconcile cameras. Level 2 is the design; Level 1 is retained because it is the fallback when a camera cannot be calibrated, and because comparing the two is itself evidence about duplicate rate.
+[Normal] Association is a global assignment problem, solved with the Hungarian algorithm per 0.5 s window, not a greedy nearest neighbour: greedy matching on a crowded floor is exactly where identities get swapped. Appearance is used only as a gate (same-looking people are eligible to be matched), never as the primary key, because in a queue most people are dressed similarly and the geometry is much more reliable than the clothing.
+[Heading 2] 5.8 The correction layer
+[Normal] Three mechanisms turn a set of per-camera estimates into a defensible number:
+[List Bullet] Temporal smoothing. The published value is the median of the last five 1 s estimates, with a dead band of ±1 person. This removes the flicker that a raw detector count always has, without introducing a visible lag on a queue that changes over tens of seconds.
+[List Bullet] Conservation self-check. At the head of the line, a virtual counting line measures entries and exits. Then N(t) ≈ N(t0) + in(t) − out(t). If the identity-fused count drifts away from the flow-integrated count over a minute, something is double counted or lost, and the discrepancy localises it to a zone. This is a genuine diagnostic: it uses an independent measurement to audit the primary one, and it is what we will show the client when asked "how do you know?".
+[List Bullet] Confidence per second. Published alongside the count: the spread between per-camera estimates after calibration, the number of tracks that were associated in only one view, and whether any camera had a gap. A count of 37 with confidence "high" and a count of 37 with confidence "low" are different products; the client should see which is which.
+[Heading 2] 5.9 Real-time delivery
+[Normal] One process per camera (decode + detect + track) writing tracklets into a queue; one fusion process consuming all queues on a common clock; one publisher emitting a JSON message per second and updating a live dashboard. Backpressure policy: if inference falls behind, the camera thread drops frames and counts nothing in the dropped window rather than counting a stale frame as if it were current — the message then carries a gap flag. Message shape:
+[Normal] The same binary runs against files (demo) or RTSP (production) by switching the source type in the configuration. For the demo, the files are replayed at 1× speed on a shared clock so that the numbers appear exactly as they would live.
+[Heading 2] 5.10 Where the accuracy will come from
+[Normal] Table 7 — The accuracy plan in priority order. Each is validated as an ablation in §7 so that the report can say which one actually paid off.
+[Heading 1] 6. Which cameras to use — an experiment, not an opinion
+[Normal] The brief suggests that "every other camera" (ch9 and ch11) gives a clearer view. That is a sensible hypothesis — ch9 and ch10 sit close together and look at the scene from similar angles, so pairing 9 with 11 maximises the baseline between viewpoints — but it should be measured. We will run five configurations through the same evaluation:
+[Normal] Table 8 — Camera configurations. Each is scored on the same annotated timestamps with the same metric, so the comparison is like-for-like.
+[Normal] Scoring per configuration: MAE against hand counts on the agreed polygon; fraction of the queue visible (annotators mark people who are not identifiable in a given view); duplicate rate before association; and measured compute cost per stream. The recommendation will be whichever configuration minimises error per unit of compute — if the four-camera version is only marginally better than two cameras it is not worth the deployment cost, and the report will say so plainly.
+[Heading 1] 7. Evaluation protocol
+[Normal] An unmeasured counter is a demo; a measured one is a product. The evaluation is deliberately small but honest.
+[Heading 2] 7.1 Ground truth
+[List Bullet] Sampling: 21 timestamps, every 30 s across the ten minutes, chosen to span the queue-length range (empty, moderate, dense). At each timestamp, the frame is annotated with a person count inside the agreed polygon.
+[List Bullet] Annotation: two annotators independently, disagreements adjudicated by a third pass; the annotation tool shows the polygon so that the human and the algorithm are counting the same set. Inter-annotator disagreement is reported — it is the floor on achievable accuracy and it is usually ±1–2 people at this density.
+[List Bullet] What counts: a person whose feet are inside the polygon and who is a passenger in the line. Armchair cases are adjudicated once, in the annotation guide, not per frame.
+[Heading 2] 7.2 Metrics
+[Normal] Table 9 — Acceptance metrics. The targets are proposals; they should be tightened or relaxed with the client at the pilot (Q6), because the right target depends on how the number will be used.
+[Heading 2] 7.3 Ablations
+[Normal] Each lever in Table 7 is removed once and the MAE re-measured, so the final report can state which components actually earn their complexity. This also protects against the classic failure of a demo that only works with one particular combination of settings.
+[Heading 1] 8. Performance budget on the Colab runtime
+[Normal] The budget combines two things: reference measurements taken during data triage on a 6-core CPU, so the numbers are real rather than optimistic, and the expected throughput of the T4 runtime we will use. The T4 column is confirmed by a benchmark run at M1 before any tuning starts; if the free tier underperforms, the cadence and camera count in the degradation ladder below absorb it.
+[Normal] Table 10 — Budget. The middle column was measured during data triage; the Colab column is the target, verified at M1.
+[Normal] What that means for the design:
+[List Bullet] Inference is no longer the constraint. 4 cameras × 5 fps = 20 inferences/s against roughly 60–100 fps available — a 3–5× margin, which is what allows a real detector (YOLOv8s / RT-DETR) rather than a compromise model.
+[List Bullet] Decode and I/O become the constraints. On the free tier the sensible pattern is: copy the clips from Drive to local disk once, decode with NVDEC, and write only results back. Streaming video directly off Drive during an encode is the classic way to turn a two-minute job into twenty.
+[List Bullet] Sessions are the new wall clock. A 10-minute clip at 5 fps is 3 000 frames per camera; four cameras is 12 000. A full four-camera pass therefore fits in one session, but the evaluation sweep, the ablations and the demo should each be resumable rather than assumed to run back-to-back.
+[List Bullet] Degradation ladder, in the order we would sacrifice: cadence (5 → 2 fps) → camera count (4 → 2) → INT8 quantisation → overlay rendering. The published count degrades in accuracy, never in meaning.
+[Normal] Recommendation: develop, benchmark and demonstrate on the Colab T4 runtime with 2 cameras at 5 fps as the default and 4 cameras as the stretch configuration. Ship the service as a container so that continuous operation — where a Colab session is the wrong shape — runs on an on-premise GPU box or a cloud VM without a code change.
+[Heading 1] 9. Delivery plan
+[Normal] Seven milestones over 18 working days. Every milestone has an artefact and an acceptance gate, so progress is verifiable rather than asserted.
+[Normal] Table 11 — Milestones. Days are working days for one engineer; M1 and M2 can be compressed if a GPU host is available on day 1.
+[Normal] The pilot at the end of M2 is deliberate: it puts a real, running count curve in front of the client after eight days, while the definition is still cheap to change. The most common way a project like this fails is to discover at the end that the client meant a different queue extent — or wanted throughput rather than occupancy.
+[Heading 1] 10. Deliverables
+[Normal] Table 12 — What the client receives. The calibration pack and the ground truth are included on purpose: without them the system cannot be maintained or re-scored by anyone else.
+[Heading 1] 11. Open questions
+[Normal] These are the decisions we cannot make on the client's behalf. Each has a default we will proceed with if no answer arrives by M1, so the plan never blocks.
+[Normal] Table 13 — Open questions with the assumption we will proceed on if unanswered.
+[Heading 1] 12. Risks
+[Normal] Table 14 — Risks. The first two are the ones that decide whether the project succeeds; both are addressed architecturally rather than by tuning.
+[Heading 1] Appendix A — Measurement log
+[Normal] Everything in §3 and §8 comes from these probes. They were taken during data triage on a 6-core CPU, are reproducible with the clips and a Python 3.12 interpreter, and size the problem; the Colab figures that supersede them in operation are confirmed at M1 by re-running the same scripts on the runtime.
+[Normal] Table 15 — Reference probe log (6-core CPU). The same scripts are the seed of the M1 replay harness, which is re-run on the Colab runtime to validate the budget in Table 10.
+[Heading 1] Appendix B — Model and licence shortlist
+[Normal] Table 16 — Shortlist. Licences are checked at M0 and re-verified before delivery; the chosen combination is recorded in the report with its licence and attribution.
+[Heading 1] Appendix C — Repository layout
+[Normal] Proposed structure, so that the deliverable is navigable from the first commit:
+[List Bullet] configs/  cameras.yaml, zones.yaml, thresholds.yaml
+[List Bullet] calib/   polygons.json, homographies.json, timebase.yaml
+[List Bullet] src/io/   frame sources (file, RTSP), PTS-aware reader
+[List Bullet] src/detect/  detector wrappers (YOLO, RT-DETR, ONNX), ROI cropping
+[List Bullet] src/track/  tracker wrappers, track lifecycle, foot-point estimation
+[List Bullet] src/geom/  homography, zone test, floor-plan utilities
+[List Bullet] src/fuse/  association, global ID registry, smoothing, conservation check
+[List Bullet] src/serve/  JSON publisher, dashboard, overlay renderer
+[List Bullet] tools/   annotate.py, sync_check.py, benchmark.py, evaluate.py
+[List Bullet] data/    ground_truth/, annotations/
+[List Bullet] reports/ evaluation.md, figures/
+[Normal] One command runs the demo end to end: python -m src.count --config configs/cameras.yaml --source demo.
+--- TABLE 0 ---
+Bottom line for the reviewer This plan does not promise a perfect counter. It promises a system whose error is measured, whose double-counting is structurally prevented rather than tuned away, whose time alignment is verified to the frame, and which runs live on a single Colab GPU session. Where accuracy is limited by the data (heavy occlusion at the far end of the line), the plan says so and quantifies it.
+--- TABLE 1 ---
+ID | What the brief says | What it means technically | How we will prove it
+R1 | Count the people in the queue, focusing only on the line outlined in blue | One polygon per camera (later one polygon on the floor plan). A person counts only if their ground point — the point where they touch the floor — is inside it. | ROI overlay figure signed off at the pilot; hand counts computed inside the same polygon.
+R2 | Four camera views are available; you can choose which ones to use | Camera-subset selection is an experiment, not a guess. | §6 comparison table: accuracy, occlusion rate, compute cost for 1/2/4-camera configurations.
+R3 | Use multiple views to count as accurately as possible | Fusion must beat the best single camera, otherwise why fuse. | MAE of fused output vs MAE of each single camera, same ground truth.
+R4 | The main challenge is reconciling the counts across cameras | Identity-level association across views (floor-plane distance + time + appearance), not arithmetic on counts. | Duplicate-rate metric on annotated frames; conservation self-check (§5.8).
+R5 | People are constantly moving | The count is a state estimate over tracks, not a count of detections in a frame. Requires tracking with persistent IDs and occlusion tolerance. | Jitter and track-drop metrics; count stability over a 10 s window.
+R6 | A corrected count must be output in real time | Online pipeline, fixed latency, no lookahead over future frames; a published message once per second. | End-to-end latency measured on the demo; "replay as live" showing counts appearing while the video plays.
+R7 | The video timestamps must be aligned | PTS-driven decode, a per-camera offset table, and an independent check that the residual is below one frame. | Offset table in the report; residual error histogram (§5.2).
+R8 | GitHub has many people-counting models to investigate and test | Benchmark at least three detectors and two trackers on our own annotated frames, and check licences before recommending. | Model comparison table with accuracy, throughput and licence (§Appendix B).
+R9 | implied: the result must be reproducible and documented | One entry point, one configuration file, pinned dependencies, deterministic settings. | A fresh clone reproduces the headline numbers with one command.
+R10 | implied: privacy | Count people, do not identify them. No face recognition, no biometric templates, no retention of identifiable crops. | Design note; only counts and anonymised bounding boxes are persisted.
+--- TABLE 2 ---
+File | Camera ID | Size | Frames | Duration | Role in the scene
+…_ch9_…mp4 | T2B-05 | 316.6 MB | 15 000 | 600.00 s | Front-left of the checkpoint; turnstile bank in the foreground, queue passes centre-left
+…_ch10_…mp4 | T2B-06 | 315.9 MB | 14 960 | 598.64 s | Almost the same viewpoint as ch9, a couple of metres along the rail
+…_ch11_…mp4 | T2B-07 | 316.5 MB | 15 000 | 600.00 s | Oblique view from the other side; the line runs across the frame, deep into the hall
+…_ch12_…mp4 | T2B-08 | 316.5 MB | 15 000 | 600.00 s | Widest view, from behind the turnstiles looking back along the line toward the counters
+--- TABLE 3 ---
+Property | Value | Consequence for the design
+Video codec | HEVC (H.265) Main, 4.2 Mbit/s | Decodes at ≈12× real time with a software decoder on a 6-core CPU; on the Colab T4 the NVDEC block does it in hardware. H.265 playback on a stock Windows machine needs the paid codec pack, so H.264 working copies are produced for review (§3.5).
+Resolution / rate | 1920 × 1080, 25.00 fps, yuvj420p (full range) | 1080p is more than needed; the useful information is object scale, not pixel count → crop the ROI and upscale instead of running on the full frame.
+Time base | Video timescale 1000, 40 ms per frame (25 fps) | PTS arithmetic is exact in milliseconds; no rounding drift.
+Audio | AAC-LC, 8 kHz mono, 22 kbit/s | Unrelated to the task; discard it to save decode time.
+Container | moov at end of file, low-latency flags absent | Works fine for files; for RTSP we read the live stream, not the container.
+--- TABLE 4 ---
+Clip | OSD at t = 10 s | OSD at t = 300 s | OSD at t = 595 s | Offset vs ch9 | Implied start
+ch9  (T2B-05) | 08:52:59 | 08:57:49 | 09:02:44 | 0.0 s | 08:52:49.0
+ch10 (T2B-06) | 08:53:00 | 08:57:50 | 09:02:45 | +1.0 s | 08:52:50.0
+ch11 (T2B-07) | 08:52:59 | 08:57:49 | 09:02:44 | 0.0 s | 08:52:49.0
+ch12 (T2B-08) | 08:52:59 | 08:57:49 | 09:02:44 | 0.0 s | 08:52:49.0
+--- TABLE 5 ---
+Item | Colab runtime (free tier) | Implication for this project
+CPU | ≈2 vCPU, shared | Enough for decode plus a decimated inference cadence; not enough to run four cameras at full rate without the GPU.
+GPU | NVIDIA T4, 16 GB (selectable runtime) | Hardware HEVC decode, and a 640 px detector at roughly 60–100 fps — the headroom that makes a 4-camera real-time run realistic.
+RAM | ≈12.7 GB | Four 1080p decode contexts plus a PyTorch runtime fit, provided batch jobs stage two streams at a time.
+Disk | ≈70 GB, ephemeral, per session | The 1.2 GB of source clips plus ~2 GB of working copies fit comfortably; nothing survives the session unless it is written to Drive.
+Session | ≤ 12 h, disconnects when idle | Long runs must checkpoint and resume. This is a development, benchmark and demo environment — not a 24/7 server.
+Software | Ubuntu, Python 3.11, PyTorch + CUDA, ffmpeg preinstalled | No environment archaeology: the whole stack installs with one pip command, and the same notebook reproduces the results.
+--- TABLE 6 ---
+Working copies of the footage H.265 playback on a stock Windows machine requires the paid HEVC codec pack, so the four clips are also re-encoded to H.264 (CRF 22–23, identical resolution, frame rate and timestamps) for review and for the pipeline harness. The conversion is done on the same Colab runtime by a scripted step, not by hand, so it is repeatable for any future footage.
+--- TABLE 7 ---
+Assumption we need confirmed (Q1) We read the three outlines as the same physical line seen from three cameras. An alternative reading — three different segments of a longer system of lines — would change the fusion design but not the pipeline. Either way, the deliverable is a signed-off polygon set, drawn once on the first frames and versioned in the repository, so that "the queue" is a documented artefact and not a verbal agreement.
+--- TABLE 8 ---
+Level | Method | When it works | Expected error
+0 — none | Count each camera separately; take the mean or the maximum. | Only if all cameras see the identical region and miss the same people in the same way. They do not. | Systematic over-count proportional to the overlap; unusable as a final answer.
+1 — count fusion | Per-camera bias calibration (y = a·N_c + b fitted on annotated frames), then a trimmed mean or median across cameras, weighted by each camera's measured variance. | When calibration is unreliable, or a camera cannot be registered to the floor plan. | Moderate: removes systematic bias, keeps random error; cannot remove a locally doubled person.
+2 — identity fusion (chosen) | Tracklets are projected to floor coordinates; tracklets from different cameras are associated when their floor positions agree within 0.6–1 m, their times overlap within 0.5 s, and their appearance embeddings agree (Re-ID gate, OSNet). One global ID per person; count = global IDs inside the queue polygon. | Whenever ≥ 2 cameras are registered to the floor plan and their offsets are known — which is our case. | Best: double counting is structurally impossible, because a person is one ID regardless of how many views see them.
+--- TABLE 9 ---
+{   "ts": "2026-11-15T08:57:49.000+08:00",   "n": 23,   "n_per_camera": { "ch9": 19, "ch11": 21 },   "n_unassociated": 2,   "confidence": 0.86,   "gap": false }
+--- TABLE 10 ---
+Lever | Why it matters here | Expected effect
+ROI crop + 2× upscale | A far-field passenger is ~40 px tall; at 2× they are within a modern detector's comfort zone. | Large: the single biggest reduction in missed detections.
+Tracking | Removes per-frame flicker and temporary occlusions; converts detections to identities. | Large: also enables de-duplication and the dwell rule.
+Floor-plane association | Makes "the same person seen twice" a measurable geometric fact. | Large: removes systematic over-count.
+In-domain fine-tuning | Airport queues, winter clothing, luggage, and this camera's exact viewpoint are all specific. | Medium–large: 300–500 annotated frames fine-tuning typically closes most of the remaining gap.
+Temporal smoothing | The queue is a slow signal; per-second noise is measurement noise. | Medium: reduces reported jitter by roughly half.
+Zone-aware counting | Prevents the far end of the line from being counted twice by the near camera. | Medium: removes a bias that would otherwise look like drift.
+--- TABLE 11 ---
+Config | Cameras | What it tests | Decision input
+C1 | ch9 only | Best single near-field view; the baseline every fusion result must beat. | Lower bound on acceptable accuracy.
+C2 | ch11 only | The oblique view: does distance hurt more than the better angle helps? | Which single view to fall back on.
+C3 | ch12 only | Widest view: the whole line in frame, but the far end is small. | Value of full coverage vs scale.
+C4 | ch9 + ch11 | The brief's hypothesis, and our default for the demo. | Should be the best 2-camera result.
+C5 | ch9 + ch10 + ch11 + ch12 | Does redundancy buy accuracy, or just compute cost? | Production recommendation.
+--- TABLE 12 ---
+Metric | Definition | Target
+MAE | Mean absolute error of N(t) vs hand count over the 21 samples | ≤ 3 persons, or ≤ 10 % of the mean count, whichever is larger
+P90 error | 90th percentile absolute error | ≤ 5 persons
+Bias | Mean signed error | |bias| ≤ 1 person (a counter that is consistently 3 low is worse than a noisy one)
+Fusion gain | MAE(best single camera) − MAE(fused) | > 0, and reported with a confidence interval
+Stability | Std. dev. of the 1 s output while the true count is constant | ≤ 1.5 persons
+Latency | Timestamp of published count − timestamp of the newest frame used | ≤ 1 s at the 95th percentile
+Duplicate rate | Fraction of counted persons who appear in more than one camera but are counted once — and the number counted twice before association | 0 double counts after Level-2 fusion
+--- TABLE 13 ---
+Operation | Reference (6-core CPU) | Expected on Colab T4 | Notes
+HEVC 1080p25 decode | 60 s of video (1 500 frames) in 4.95 s → 12× real time | NVDEC handles several streams concurrently; software fallback ≈ 3–4× real time on 2 vCPU | Decode, not inference, is the first thing to measure on the free tier.
+Detector inference, 640² | 300×300 anchor: 54.2 ms (18.5 fps); a modern 640 model is 3–5× that | YOLOv8n/s in fp16: roughly 60–100 fps | Three to five times more headroom than the pipeline needs.
+One clip, one camera, 5 fps | — | ≈2–3 min including decode (3 000 frames) | Twelve clips fit in a single session.
+Full evaluation sweep | — | 5 configurations × 21 timestamps ≈ 20–30 min | Fits comfortably inside the 12 h session cap.
+Accuracy of the anchor model | 7 detections in a frame holding ~40 people | — | Why a 2017-era 300×300 detector is not an option: accuracy, not speed, drives model choice.
+--- TABLE 14 ---
+# | Milestone | Key artefact | Acceptance gate | Days
+M0 | Definition freeze | Requirement table (this document) + annotated screenshot set | Client answers Q1–Q3; queue polygons agreed in principle | 2
+M1 | Data, time base, geometry | Replay harness; offset table; ROI annotator; homography calibration; 21-timestamp ground-truth set started | Offsets reproduce within one frame; calibration reprojection error < 8 px | 3
+M2 | Model benchmark + single-camera baseline | Model/tracker comparison (3+2); first count curve on ch9; 60-second pilot clip for review | Best detector identified on accuracy and licence; baseline MAE recorded (no target yet) | 3
+M3 | Per-camera pipeline | Tracking, ROI dwell/hysteresis, smoothing, per-camera calibration curves | Single-camera MAE ≤ 10 %; stability ≤ 1.5; client sign-off on the polygon set at the pilot | 3
+M4 | Cross-camera fusion | Homography registration of all deployed cameras; association + global IDs; conservation check; config comparison C1–C5 | Fused MAE beats the best single camera; zero double counts after association | 3
+M5 | Real-time service + dashboard | Streaming service, JSON/WebSocket output, live dashboard, annotated overlay video | 1 Hz output, p95 latency ≤ 1 s, sustained for the full ten-minute replay on the Colab T4 runtime | 2
+M6 | Evaluation, report, handover | Evaluation report, requirement-to-evidence matrix, README, packaged environment, recorded demo | Numbers reproduce from a fresh clone with one command | 2
+--- TABLE 15 ---
+Deliverable | Form | Purpose
+Counting service | Python package + CLI (count.py --config cameras.yaml) | Runs on files or RTSP, publishes 1 Hz JSON.
+Calibration pack | calib/ : polygons, homographies, time-base offsets | Makes the definition of "the queue" an explicit, versioned artefact.
+Weights + environment | Pinned requirements, exported model, Dockerfile | Reproducible without archaeology.
+Ground truth | Annotated frames + counts CSV | Lets the client re-score any future version.
+Evaluation report | PDF/DOCX, ~10 pages | Accuracy, ablations, latency, per-requirement evidence matrix.
+Demo | Recorded video with overlay + dashboard, and a live session | Shows the count moving with the queue.
+Handover note | README + 1-hour walkthrough | How to add a camera, re-calibrate, and retrain.
+--- TABLE 16 ---
+# | Question | Default we will assume
+Q1 | What exactly is the extent of the blue line — where does the queue start and end? Is it the same physical line in all three screenshots? | Same line in all three; polygon drawn to follow the barriers, reviewed at the pilot.
+Q2 | Counting rules: do uniformed staff count? Children? A family walking together? Someone who joins the middle of the line? | Passengers only, staff excluded; every person counted individually including children tall enough to be detected; a family is several people.
+Q3 | Is the required output the instantaneous number in the line, the throughput (people cleared per minute), or both? | Occupancy N(t) as the primary output; throughput published as a secondary metric because it comes almost for free.
+Q4 | What does real time mean here — update rate and maximum latency? | 1 Hz updates, p95 latency ≤ 1 s.
+Q5 | Will production use only these four channels? Same NVR, same clock source? RTSP access? | These four channels, replayed from files for the demo, RTSP for deployment.
+Q6 | How will accuracy be judged, and by whom? What tolerance is acceptable? | MAE ≤ 3 persons or 10 %, measured on 21 annotated timestamps as in §7.
+Q7 | Is the deliverable a demo on these ten minutes, or a deployable service? On whose hardware? | Both: files for the demo, the same binary for deployment; hardware recommendation in §8.
+Q8 | Any privacy or retention constraints on the video and the derived data? | Counts and anonymised boxes only; no face recognition; no crops retained.
+--- TABLE 17 ---
+Risk | Impact | Mitigation
+Heavy occlusion and small far-field people cause under-counting | High — the dominant error term | ROI crop + upscale, tiling, two complementary views, in-domain fine-tuning; error is quantified per zone rather than hidden in an average.
+Cross-camera duplicates survive association | High — it is the stated main challenge | Identity fusion on floor coordinates (not count arithmetic), Hungarian assignment, conservation self-check that localises duplicates to a zone.
+Ultralytics AGPL licence is unacceptable | Medium — could force a model change late | Decide at M0; RT-DETR / RTMDet are Apache-2.0 alternatives with comparable accuracy, benchmarked in M2.
+Homography accuracy degrades at the far end of wide views | Medium | Restrict identity fusion to the well-calibrated zone; fall back to Level-1 count fusion for that camera.
+Colab session limits: 12 h cap, idle disconnect, variable GPU allocation | Medium — a long run can die mid-way | All state written to Drive, every stage resumable, a checkpoint per minute of video; the runtime and GPU are re-verified at the start of each session.
+ch10's missing frames corrupt alignment | Low — already measured and bounded | PTS-based alignment, explicit gap mask, no frame-index arithmetic anywhere in the pipeline.
+The ten-minute clip is not representative of other times of day | Medium — accuracy may not transfer | Report performance by queue-length stratum; recommend a second annotated session before production sign-off.
+"The queue" is redefined late by the client | Medium — could invalidate tuning | Polygon sign-off at the pilot (M2/M3 boundary); polygons are data, so a change is a config edit, not a rewrite.
+--- TABLE 18 ---
+Measurement | How | Result
+Container / codec | MP4 box walk (moov, trak, mdhd, stts) + ffprobe | HEVC Main, 1920×1080, 25 fps, 4.2 Mbit/s, AAC 8 kHz
+Frame count / gaps | stts entry expansion per track | ch9/ch11/ch12 = 15 000 frames; ch10 = 14 960, two 120 ms gaps
+Clock offset | Frame extraction at t = 10/300/595 s + OSD reading | ch10 = +1.0 s constant; no drift
+Decode throughput | 60 s segment decoded to null | 4.95 s (12× real time); 7.12 s with scaling
+Inference throughput | ONNX Runtime, SSD-MobileNetV1 300×300, 20 iterations | 54.2 ms/inference, 18.5 fps, 6 threads
+--- TABLE 19 ---
+Component | Candidate | Licence | Why it is on the list
+Detector | Ultralytics YOLOv8 / YOLO11 (n, s) | AGPL-3.0 | Best tooling and accuracy-per-watt; the default baseline. Licence is a client decision.
+Detector | RT-DETR (L, X) | Apache-2.0 | Transformer detector, strong on occluded crowds, permissive licence.
+Detector | RTMDet (M, L) | Apache-2.0 | Fast, clean, permissive; strong small-object behaviour.
+Detector | YOLOX (M) | Apache-2.0 | Mature, anchor-free, easy to export.
+Tracker | BoT-SORT | MIT (implementation) / Apache | Appearance-aware, robust to long occlusions.
+Tracker | ByteTrack | MIT | Very fast, strong baseline, no appearance model needed.
+Re-ID | OSNet (TorchReID) | MIT | Compact appearance embedding used only as a gating signal.
+Explicitly not used | Crowd-density regressors (CSRNet, P2PNet, …) | varies | They estimate density without identities, so they cannot de-duplicate across cameras — the core requirement here.

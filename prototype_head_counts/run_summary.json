@@ -1,0 +1,43 @@
+{
+  "model_repo": "wesjos/YOLO26n-Crowdhuman-Head-Detection",
+  "model_revision": "867852accfdf70bdcb8994718345853a9816b82e",
+  "detection_unit": "head detections; one visible head is treated as one person",
+  "roi_anchor": "center of detected head box",
+  "camera_rows": 2500,
+  "camera_timebin_duplicates": 0,
+  "camera_count_summary": {
+    "count": {
+      "ch11": 1250,
+      "ch9": 1250
+    },
+    "mean": {
+      "ch11": 17.16,
+      "ch9": 13.22
+    },
+    "median": {
+      "ch11": 17.0,
+      "ch9": 13.0
+    },
+    "max": {
+      "ch11": 24,
+      "ch9": 18
+    }
+  },
+  "head_detections_by_camera": {
+    "count": {
+      "ch11": 92488,
+      "ch9": 98073
+    },
+    "sum": {
+      "ch11": 21448,
+      "ch9": 16526
+    }
+  },
+  "fused_rows": 1250,
+  "fused_unique_bins": 1250,
+  "fused_missing_total": 0,
+  "last_video_second": 599.52,
+  "live_rows": 1250,
+  "max_processing_latency_sec": 1.027,
+  "manual_template_rows_unfilled": 40
+}

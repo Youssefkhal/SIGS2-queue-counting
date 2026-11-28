@@ -1,0 +1,29 @@
+# SIGS2 camera set and the files that define "the queue".
+#
+# default_cameras is ch9+ch11 — the brief's "every other camera" hint. It is a
+# hypothesis, not a conclusion: the C1–C5 comparison in plan §6 decides it.
+
+default_cameras: [ch9, ch11]
+all_cameras: [ch9, ch10, ch11, ch12]
+
+# Where the clips live, relative to the repo root. The HEVC originals are the
+# pipeline input; Playable/ holds H.264 review copies of the same footage.
+clips_dirs: [B-9-10, B-11-12]
+
+rois: calib/rois.json
+timebase: calib/timebase.yaml
+thresholds: configs/thresholds.yaml
+
+cameras:
+  ch9:
+    camera_id: T2B-05
+    role: front-left of the checkpoint, queue passes centre-left
+  ch10:
+    camera_id: T2B-06
+    role: near-duplicate viewpoint of ch9, offset +1.00 s
+  ch11:
+    camera_id: T2B-07
+    role: oblique view from the other side, line runs deep into the hall
+  ch12:
+    camera_id: T2B-08
+    role: widest view from behind the turnstiles, far end ~40 px tall

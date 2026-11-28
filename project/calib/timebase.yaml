@@ -1,0 +1,41 @@
+# SIGS2 time base.
+#
+# offset_s = seconds by which this camera is AHEAD of the reference camera.
+# Add it to a camera's own wall clock to get the shared clock; equivalently,
+# subtract it from the camera's timestamps before comparing.
+#
+# Verified, not assumed. Evidence: .work/osd/osd_t010.png, osd_t300.png,
+# osd_t595.png — the burned-in OSD read from all four clips at three seek times
+# (see reports/m1_evidence.md). ch10 reads exactly one second ahead at the
+# start, the middle and the end of the ten minutes, so the offset is constant
+# and no clock recovery is needed.
+#
+# Never align by frame index: ch10 carries 14 960 samples against 15 000 for the
+# other three, with two 120 ms gaps at 595.40 s and 596.48 s.
+
+reference: ch9
+offset_s:
+  ch9: 0.0
+  ch10: 1.0
+  ch11: 0.0
+  ch12: 0.0
+
+# Per-camera sample counts from the container (stts expansion, reports/container_probe.json)
+samples:
+  ch9: 15000
+  ch10: 14960
+  ch11: 15000
+  ch12: 15000
+
+duration_s:
+  ch9: 600.0
+  ch10: 598.64
+  ch11: 600.0
+  ch12: 600.0
+
+# Intervals with no frames. fusion must treat these as "unknown", never as zero.
+gaps_s:
+  ch9: []
+  ch10: [[595.40, 595.56], [596.48, 596.64]]
+  ch11: []
+  ch12: []
