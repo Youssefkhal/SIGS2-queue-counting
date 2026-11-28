@@ -24,6 +24,14 @@ I ran the head-based video processing in Google Colab because my local computer 
 
 The recorded 10-minute replay processed at 1.352x real-time speed on a Colab T4, so the clip finished faster than its duration. This is not a live camera/RTSP service or a validated real-time latency guarantee: the maximum recorded processing latency was 1.027 s, p95 latency was not measured, and cross-view de-duplication is not implemented in this head-only prototype.
 
+## Run with live camera video
+
+Live camera input is **not supported by the current code**. The Colab notebook asks for a completed `selected_views.zip` of MP4 recordings, and `project/src/count.py` searches configured folders for MP4 files. There is no RTSP URL or webcam option, so do not try to pass a live URL to these commands.
+
+To make a live run possible, the project first needs a streaming input path for both cameras, timestamp buffering and alignment, reconnect handling, and a service loop that publishes updated counts while frames arrive. Cross-camera duplicate reconciliation also needs to be completed before combining overlapping views. After that implementation is added, the live setup will require reachable camera stream URLs and a GPU host on the same network; keep RTSP credentials in environment secrets and out of GitHub. The real-time claim must then be verified with sustained live runs and p95 end-to-end latency measurements.
+
+For now, collaborators can run the recorded-video replay in Colab using the steps above. The 1.352x replay speed shows that one measured T4 run processed those recordings faster than playback; it does not show that live streams can currently be connected or counted.
+
 ## Review
 
 Read `REQUIREMENT_MATRIX.md` before using counts as results. Confirm the polygons, review manual counts, and validate camera reconciliation and timing. The original source clips and ROI stills are excluded. The requested preview MP4s and derived detections/counts are included.
