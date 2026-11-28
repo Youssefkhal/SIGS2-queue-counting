@@ -7,7 +7,7 @@
 - `prototype_head_counts/`: the latest 10-minute, two-camera head-detection prototype outputs and its Colab notebook.
 - `REQUIREMENT_MATRIX.md`: status of all ten requirements and the remaining evidence needed.
 
-This is a **candidate handoff**. It follows the eight requirements in the supplied brief and uses two alternating views, Channels 9 and 11. The requested head-count preview videos are included. See the matrix for the exact limits: the previews demonstrate the prototype, while accuracy and cross-camera duplicate reconciliation remain unvalidated.
+This is a **candidate handoff**. It follows the requirements in the supplied brief and uses two alternating views, Channels 9 and 11. The requested head-count preview videos are included. See the matrix for the exact limits: the previews demonstrate the prototype, while accuracy and cross-camera duplicate reconciliation remain unvalidated.
 
 ## Compute note
 
